@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch, mock_open, call
 
 import plugins.connection.dog as dog_module
 from plugins.connection.dog import Connection
-from ansible.errors import AnsibleError
+from ansible.errors import AnsibleConnectionFailure, AnsibleError
 
 
 def _make_conn():
@@ -234,6 +234,44 @@ class TestExecCommand:
         assert rc == 0
         assert stdout == "hello"
         assert stderr == b"{}"
+
+    @pytest.mark.parametrize("stdout, stderr, message", [
+        ("", "timeout", "timed out"),
+        ("", {"error": "timeout"}, "timed out"),
+        ("", {"error": "timeout", "detail": "rpc"}, "timed out"),
+        ([], "Hostkey not found", "Hostkey not found"),
+    ])
+    def test_upstream_error_raises_connection_failure(self, stdout, stderr, message):
+        conn = self._make_conn_with_client()
+        conn.client.exec_command.return_value = {
+            "hk_abc": {"retcode": 1, "stdout": stdout, "stderr": stderr}
+        }
+        with patch("plugins.connection.dog.ConnectionBase.exec_command"):
+            with pytest.raises(AnsibleConnectionFailure, match=message + ".*myhost"):
+                conn.exec_command("cmd")
+
+    @pytest.mark.parametrize("output, expected", [
+        (['{"failed": true, ', '"msg": "timeout"}'], '{"failed": true, "msg": "timeout"}'),
+        ('{"failed": true}', '{"failed": true}'),
+        (["timeout"], "timeout"),
+        ("Hostkey not found", "Hostkey not found"),
+    ])
+    def test_failed_command_output_is_recovered(self, output, expected):
+        conn = self._make_conn_with_client()
+        conn.client.exec_command.return_value = {
+            "hk_abc": {"retcode": 1, "stdout": "", "stderr": {"error": output}}
+        }
+        with patch("plugins.connection.dog.ConnectionBase.exec_command"):
+            assert conn.exec_command("cmd") == (1, expected, b"{}")
+
+    @pytest.mark.parametrize("rc, stdout", [(0, ""), (1, '{"failed": true}')])
+    def test_timeout_text_does_not_override_command_result(self, rc, stdout):
+        conn = self._make_conn_with_client()
+        conn.client.exec_command.return_value = {
+            "hk_abc": {"retcode": rc, "stdout": stdout, "stderr": "timeout"}
+        }
+        with patch("plugins.connection.dog.ConnectionBase.exec_command"):
+            assert conn.exec_command("cmd") == (rc, stdout, b'"timeout"')
 
     def test_nonzero_retcode_is_returned(self):
         conn = self._make_conn_with_client()
