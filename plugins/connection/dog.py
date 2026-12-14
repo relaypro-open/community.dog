@@ -189,6 +189,20 @@ class Connection(ConnectionBase):
         p = res[self.hostkey]
         stdout = p['stdout']
         stderr = p['stderr']
+
+        # Check Dog's error markers before joining output chunks. A failed
+        # command can itself print "timeout", returned as ["timeout"].
+        if p['retcode'] != 0 and not stdout:
+            reason = stderr.get('error') if isinstance(stderr, dict) else stderr
+            if reason == 'timeout':
+                raise errors.AnsibleConnectionFailure(
+                    "Dog timed out waiting for a command result from %s" % self.host
+                )
+            if stderr == 'Hostkey not found':
+                raise errors.AnsibleConnectionFailure(
+                    "Dog: Hostkey not found for %s" % self.host
+                )
+
         # When the executed command exits non-zero, the dog agent/trainer route
         # its output into stderr.error and leave stdout empty. Ansible parses
         # module results from stdout regardless of exit code (like the ssh
